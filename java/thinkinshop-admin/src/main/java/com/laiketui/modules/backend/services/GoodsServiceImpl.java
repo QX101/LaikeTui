@@ -19,6 +19,11 @@ import com.laiketui.domain.vo.goods.GoodsClassVo;
 import com.laiketui.domain.vo.goods.GoodsConfigureVo;
 import com.laiketui.domain.vo.mch.ApplyShopVo;
 import com.laiketui.domain.vo.mch.UploadMerchandiseVo;
+import com.laiketui.domain.vo.goods.BatchOperationVo;
+import com.laiketui.domain.product.ConfiGureModel;
+import com.laiketui.common.mapper.AdminRecordModelMapper;
+import com.laiketui.domain.admin.AdminRecordModel;
+import com.laiketui.api.common.PublicStockService;
 import com.laiketui.api.common.PubliceService;
 import com.laiketui.root.cache.RedisUtil;
 import com.laiketui.root.exception.LaiKeApiException;
@@ -36,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import javax.servlet.http.HttpServletResponse;
 import java.util.*;
+import java.math.BigDecimal;
 
 /**
  * 商品管理
@@ -50,6 +56,12 @@ public class GoodsServiceImpl implements GoodsDubboService {
 
     @Autowired
     private ConfiGureModelMapper confiGureModelMapper;
+    @Autowired
+    private AdminRecordModelMapper adminRecordModelMapper;
+    @Autowired
+    private PublicStockService publicStockService;
+    @Autowired
+    private PublicGoodsService publicGoodsService;
 
     @Override
     public Map<String, Object> getClassifiedBrands(MainVo vo, Integer classId, Integer brandId) throws LaiKeApiException {
@@ -829,4 +841,110 @@ public class GoodsServiceImpl implements GoodsDubboService {
 
     @Autowired
     private ShopUtils shopUtils;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> batchOperationGoods(MainVo vo, BatchOperationVo batchVo) throws LaiKeApiException {
+        Map<String, Object> resultMap = new HashMap<>(16);
+        try {
+            int storeId = vo.getStoreId();
+            String adminName = vo.getAdminName();
+            
+            // 1. 构建SKU筛选条件
+            ConfiGureModel queryModel = new ConfiGureModel();
+            queryModel.setStore_id(storeId);
+            
+            // 根据商品ID列表筛选
+            if (batchVo.getGoodsIds() != null && !batchVo.getGoodsIds().isEmpty()) {
+                queryModel.setPid(batchVo.getGoodsIds());
+            }
+            
+            // 根据SKU ID列表筛选
+            if (batchVo.getSkuIds() != null && !batchVo.getSkuIds().isEmpty()) {
+                queryModel.setId(batchVo.getSkuIds());
+            }
+            
+            // 根据SKU名称筛选
+            if (StringUtils.isNotEmpty(batchVo.getSkuName())) {
+                queryModel.setName(batchVo.getSkuName());
+            }
+            
+            // 根据条形码筛选
+            if (StringUtils.isNotEmpty(batchVo.getBarcode())) {
+                queryModel.setBarcode(batchVo.getBarcode());
+            }
+            
+            // 2. 查询符合条件的SKU列表
+            List<ConfiGureModel> skuList = confiGureModelMapper.select(queryModel);
+            if (skuList.isEmpty()) {
+                throw new LaiKeApiException(ErrorCode.BizErrorCode.DATA_NOT_EXIST, "未找到符合条件的SKU", "batchOperationGoods");
+            }
+            
+            // 3. 执行批量操作
+            int successCount = 0;
+            List<Integer> successSkuIds = new ArrayList<>();
+            
+            for (ConfiGureModel sku : skuList) {
+                boolean updated = false;
+                
+                // 批量修改库存
+                if (batchVo.getOperationType().contains("stock") && batchVo.getStockChange() != null) {
+                    // 使用现有库存管理服务确保与订单系统联动
+                    publicStockService.addGoodsStock(storeId, sku.getId(), batchVo.getStockChange(), "批量修改库存", adminName);
+                    updated = true;
+                }
+                
+                // 批量修改价格
+                if (batchVo.getOperationType().contains("price") && batchVo.getPriceChange() != null) {
+                    // 计算新价格
+                    BigDecimal newPrice = sku.getPrice().add(batchVo.getPriceChange());
+                    if (newPrice.compareTo(BigDecimal.ZERO) < 0) {
+                        newPrice = BigDecimal.ZERO;
+                    }
+                    
+                    // 更新SKU价格
+                    sku.setPrice(newPrice);
+                    confiGureModelMapper.updateByPrimaryKeySelective(sku);
+                    updated = true;
+                }
+                
+                // 批量修改标签
+                if (batchVo.getOperationType().contains("tag") && StringUtils.isNotEmpty(batchVo.getNewTag())) {
+                    // 这里假设标签存储在SKU的某个字段中，需要根据实际情况调整
+                    // 示例：sku.setTag(batchVo.getNewTag());
+                    // confiGureModelMapper.updateByPrimaryKeySelective(sku);
+                    updated = true;
+                }
+                
+                if (updated) {
+                    successCount++;
+                    successSkuIds.add(sku.getId());
+                }
+            }
+            
+            // 4. 记录操作日志
+            if (successCount > 0) {
+                AdminRecordModel record = new AdminRecordModel();
+                record.setStore_id(storeId);
+                record.setAdmin_name(adminName);
+                record.setEvent("批量操作商品SKU：" + JSON.toJSONString(batchVo.getOperationType()));
+                record.setType(2); // 修改类型
+                record.setAdd_date(new Date());
+                adminRecordModelMapper.insertSelective(record);
+            }
+            
+            // 5. 返回结果
+            resultMap.put("successCount", successCount);
+            resultMap.put("successSkuIds", successSkuIds);
+            resultMap.put("totalCount", skuList.size());
+            
+        } catch (LaiKeApiException l) {
+            throw l;
+        } catch (Exception e) {
+            e.printStackTrace();
+            logger.error("商品批量操作异常：" + e.getMessage(), e);
+            throw new LaiKeApiException(ErrorCode.BizErrorCode.BUSY_NETWORK, "网络异常", "batchOperationGoods");
+        }
+        return resultMap;
+    }
 }

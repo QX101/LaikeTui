@@ -5,6 +5,7 @@ import com.laiketui.domain.vo.goods.GoodsClassVo;
 import com.laiketui.domain.vo.goods.GoodsConfigureVo;
 import com.laiketui.domain.vo.mch.ApplyShopVo;
 import com.laiketui.domain.vo.mch.UploadMerchandiseVo;
+import com.laiketui.domain.vo.goods.BatchOperationVo;
 import com.laiketui.root.exception.LaiKeApiException;
 
 import javax.servlet.http.HttpServletResponse;
@@ -280,4 +281,16 @@ public interface GoodsDubboService {
      * @date 2020/12/30 16:42
      */
     boolean classSortTop(MainVo vo, Integer classId) throws LaiKeApiException;
+
+    /**
+     * 商品批量操作
+     *
+     * @param vo      - 公共参数
+     * @param batchVo - 批量操作参数
+     * @return Map<String, Object>
+     * @throws LaiKeApiException
+     * @author AI Assistant
+     * @date 2025/01/15
+     */
+    Map<String, Object> batchOperationGoods(MainVo vo, BatchOperationVo batchVo) throws LaiKeApiException;
 }
